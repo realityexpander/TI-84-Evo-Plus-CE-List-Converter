@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>TI-84 Plus CE Lists ◀▶ Evo Lists — Windows</title>
+<title>TI-84 Plus CE Lists ◀▶ Evo Lists — Windows &amp; macOS</title>
 <link rel="icon" href="favicon.ico" sizes="any">
 <style>
 :root{color-scheme:light;--bg:#eef3f8;--panel:#fff;--line:#cbd5e1;--text:#172033;--muted:#607089;--accent:#1261a0;--accent2:#0b4e84;--danger:#b42318;--good:#16794b;--warn:#9a6700;--shadow:0 8px 28px rgba(23,32,51,.10)}
@@ -39,7 +39,7 @@
   <div class="top">
     <div class="title">
       <h1>TI-84 Plus CE Lists ◀▶ Evo Lists</h1>
-      <p><b>Windows edition — v20</b> · Evo: Web Serial · Plus CE: WebUSB</p>
+      <p><b>Windows &amp; macOS — v21</b> · Evo: <span id="evoMode">Web Serial / WebUSB</span> · Plus CE: WebUSB</p>
       <p>Import TI-84 Plus CE <b>.8xl</b> list files, TI-84 Evo <b>.8xl2</b> list files, get lists from a connected Evo or Plus CE, edit list values, then export any column—or all columns—to either format or send one list or all lists to a connected Evo or Plus CE.</p>
     </div>
     <label class="theme-switch">Dark mode<input id="darkMode" type="checkbox" role="switch"></label>
@@ -63,7 +63,7 @@
     <button class="btn primary" id="load8xl2">Load List(s) — .8xl2</button>
     <div class="bulk-drop" id="bulkDrop" tabindex="0" role="button" aria-label="Drag and drop here to import all list files">Drag &amp; Drop Here to Import All</div>
     <button class="btn primary" id="importPlusCeWebUsb">Get Plus CE Device Lists — WebUSB</button>
-    <button class="btn primary" id="importEvoWebSerial" title="Uses the Windows native CDC serial (COM) port; no Evo WebUSB permission required">Get Evo Device Lists — Web Serial</button>
+    <button class="btn primary" id="importEvoDevice" title="Windows uses Web Serial. macOS uses WebUSB with Web Serial initialization for import.">Get Evo Device Lists — Web Serial</button>
     <input class="hidden" id="file8xl" type="file" accept=".8xl,application/octet-stream" multiple>
     <input class="hidden" id="file8xl2" type="file" accept=".8xl2,application/octet-stream" multiple>
   </div>
@@ -83,11 +83,11 @@
   </div>
 
   <div class="foot">
-    Numeric cells accept ordinary decimal notation or scientific notation such as <code>1.25e-6</code>. CE real values use the calculator's 14-digit BCD representation. Evo files use the TI-84 Evo CBOR container and numeric-expression layout. Plus CE WebUSB supports importing and sending lists, with confirmation before replacing populated calculator lists. Evo transfers use native Web Serial for standard L1–L6 lists, through the Windows COM port (115200 baud). Plus CE uses WebUSB and requires a compatible WinUSB driver. Use desktop Chrome or Edge on HTTPS or localhost. Verify received data on the calculator. The editor shows six lists by default and expands automatically when additional list slots are needed. All processing stays in this browser tab.
+    Numeric cells accept ordinary decimal notation or scientific notation such as <code>1.25e-6</code>. CE real values use the calculator's 14-digit BCD representation. Evo files use the TI-84 Evo CBOR container and numeric-expression layout. Plus CE WebUSB supports importing and sending lists, with confirmation before replacing populated calculator lists. Evo transfers support L1–L6 via Web Serial on Windows and WebUSB on macOS. On macOS, allow Web Serial initialization when prompted during Evo import. Plus CE uses WebUSB on both platforms and requires a compatible WinUSB driver on Windows. Use desktop Chrome or Edge on HTTPS or localhost. Verify received data on the calculator. The editor shows six lists by default and expands automatically when additional list slots are needed. All processing stays in this browser tab.
   </div>
 
   <footer class="copyright">
-    <div>©2026 Chris Athanas — 1.0v20 Windows</div>
+    <div>©2026 Chris Athanas — v21-17.22-12.24.2026</div>
     <div>Link to source on <a href="https://github.com/realityexpander/TI-84-Evo-Plus-CE-List-Converter" target="_blank" rel="noopener noreferrer">GitHub</a></div>
   </footer>
 </div>
@@ -1166,7 +1166,7 @@ function evoLog(level,...args){
   if(!EVO_USB_DEBUG)return;
   const body=args.map(evoLogValue).join(' ');
   const stamp=new Date().toISOString();
-  const tag=`[TI-84 Evo Web Serial] #${++EVO_LOG_LINE} ${stamp}`;
+  const tag=`${isMac ? '[TI-84 Evo USB]' : '[TI-84 Evo Web Serial]'} #${++EVO_LOG_LINE} ${stamp}`;
   (console[level]||console.log)(tag,body);
 }
 function evoUsbDebug(...args){evoLog('log',...args);}
@@ -1432,6 +1432,615 @@ function evoSplitElementAligned(wire,chunkSize=2000){
 function evoTransferErrorText(data){
   try{const text=td.decode(data).trim();return text||Array.from(data,b=>b.toString(16).padStart(2,'0')).join(' ');}catch{return 'calculator transfer error';}
 }
+// Keep packet handling and connection cleanup local to each platform.
+const isMac = /mac/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent);
+const evoMode = isMac ? 'WebUSB' : 'Web Serial';
+$('#evoMode').textContent = evoMode;
+$('#importEvoDevice').textContent = 'Get Evo Device Lists — ' + evoMode;
+$('#sendAllEvo').textContent = 'Send L1 to L6 to Evo — ' + evoMode;
+const {nextImportSlot,sendColumnToEvo,sendL1ToL6ToEvo,importListsFromEvo} =
+  isMac ? macEvoTransfers() : windowsEvoTransfers();
+
+function macEvoTransfers(){
+async function evoSendPacket(transport,seq,type,data=new Uint8Array(0),session=null,timeout=EVO_LINK_TIMEOUT){
+  const pkt=evoMakePacket(seq,type,data,session);
+  for(let attempt=0;attempt<3;attempt++){
+    evoTrace(`T${transport.traceId||'?'} Kermit TX`,{seq:seq%64,type,attempt:attempt+1,dataBytes:data.length,packetBytes:pkt.length,checkType:session?.checkType??1,hex:EVO_USB_TRACE_BYTES?evoHex(pkt):undefined});
+    await transport.write(pkt,timeout);
+    const raw=await transport.readPacket(timeout);
+    evoTrace(`T${transport.traceId||'?'} Kermit RX raw`,{expectedAckFor:type,bytes:raw.length,hex:EVO_USB_TRACE_BYTES?evoHex(raw):undefined});
+    const reply=evoParsePacket(raw,session);
+    evoTrace(`T${transport.traceId||'?'} Kermit RX`,{seq:reply.seq,type:reply.type,dataBytes:reply.data.length,checkType:session?.checkType??1});
+    if(reply.type==='Y'){
+      if(type==='S'&&session){session.updateFromSendInit(reply.data);evoTrace(`T${transport.traceId||'?'} Kermit negotiated`,{checkType:session.checkType,controlQuote:session.controlQuote,binaryQuote:session.binaryQuote,repeatQuote:session.repeatQuote,maxPacketLen:session.maxPacketLen});}
+      return reply.data;
+    }
+    if(reply.type==='E')throw new Error(`Evo rejected packet ${type}: ${evoTransferErrorText(reply.data)}`);
+    evoUsbWarn(`Unexpected Kermit reply while waiting for ACK to ${type}`,reply);
+  }
+  throw new Error(`Evo did not acknowledge packet ${type}.`);
+}
+async function evoAck(transport,seq,data=new Uint8Array(0),session=null,timeout=EVO_LINK_TIMEOUT){
+  const pkt=evoMakePacket(seq,'Y',data,session);
+  evoTrace(`T${transport.traceId||'?'} Kermit ACK TX`,{seq:seq%64,dataBytes:data.length,packetBytes:pkt.length,hex:EVO_USB_TRACE_BYTES?evoHex(pkt):undefined});
+  await transport.write(pkt,timeout);
+}
+async function evoGetRequest(transport,url){
+  const requestId=++EVO_USB_TRANSACTION_SEQ,start=performance.now();
+  evoTrace(`GET #${requestId} begin`,{transportId:transport.traceId||null,url});
+  const session=new EvoKermitSession();let seq=0;
+  await evoSendPacket(transport,seq++,'S',EVO_S_INIT,session);
+  await evoSendPacket(transport,seq++,'F',te.encode(url),session);
+  await evoSendPacket(transport,seq++,'A',evoRequestAttrs(),session);
+  await evoSendPacket(transport,seq++,'D',Uint8Array.from([0x68]),session);
+  await evoSendPacket(transport,seq++,'Z',new Uint8Array(0),session);
+  await evoSendPacket(transport,seq++,'B',new Uint8Array(0),session);
+
+  let reply=evoParsePacket(await transport.readPacket(EVO_LINK_TIMEOUT),session);
+  if(reply.type==='E')throw new Error(`Evo request failed: ${evoTransferErrorText(reply.data)}`);
+  if(reply.type!=='S')throw new Error(`Evo protocol: expected S response, received ${reply.type}.`);
+  await evoAck(transport,reply.seq,reply.data,session);
+
+  for(const expected of ['F','A']){
+    reply=evoParsePacket(await transport.readPacket(EVO_LINK_TIMEOUT),session);
+    if(reply.type==='E')throw new Error(`Evo request failed: ${evoTransferErrorText(reply.data)}`);
+    if(reply.type!==expected)throw new Error(`Evo protocol: expected ${expected} response, received ${reply.type}.`);
+    await evoAck(transport,reply.seq,new Uint8Array(0),session);
+  }
+
+  const chunks=[];
+  while(true){
+    reply=evoParsePacket(await transport.readPacket(EVO_LINK_TIMEOUT),session);
+    if(reply.type==='E')throw new Error(`Evo request failed: ${evoTransferErrorText(reply.data)}`);
+    await evoAck(transport,reply.seq,new Uint8Array(0),session);
+    if(reply.type==='Z')break;
+    if(reply.type==='D')chunks.push(reply.data);
+  }
+  {
+    const raw=await transport.readPacket(EVO_LINK_TIMEOUT);
+    evoTrace(`GET #${requestId} final RX raw`,{bytes:raw.length,hex:EVO_USB_TRACE_BYTES?evoHex(raw):undefined});
+    reply=evoParsePacket(raw,session);
+  }
+  if(reply.type==='B')await evoAck(transport,reply.seq,new Uint8Array(0),session);
+  const decoded=evoKermitDecode(concatBytes(...chunks),session);
+  evoTrace(`GET #${requestId} complete`,{url,encodedChunks:chunks.length,decodedBytes:decoded.length,durationMs:Math.round(performance.now()-start)});
+  return decoded;
+}
+
+async function evoPutRequest(transport,url,payload){
+  const requestId=++EVO_USB_TRANSACTION_SEQ,start=performance.now();
+  evoTrace(`PUT #${requestId} begin`,{transportId:transport.traceId||null,url,payloadBytes:payload.length});
+  const session=new EvoKermitSession();let seq=0;
+  const wire=evoKermitEncode(payload);
+  await evoSendPacket(transport,seq++,'S',EVO_S_INIT,session);
+  await evoSendPacket(transport,seq++,'F',te.encode(url),session);
+  await evoSendPacket(transport,seq++,'A',evoWriteAttrs(payload.length),session);
+  const chunkSize=evoKermitDataChunkSize(session);
+  for(const chunk of evoSplitElementAligned(wire,chunkSize))await evoSendPacket(transport,seq++,'D',chunk,session);
+  await evoSendPacket(transport,seq++,'Z',new Uint8Array(0),session);
+  await evoSendPacket(transport,seq++,'B',new Uint8Array(0),session);
+  evoTrace(`PUT #${requestId} complete`,{url,payloadBytes:payload.length,encodedBytes:wire.length,durationMs:Math.round(performance.now()-start)});
+}
+
+function evoErrorCodeFromMessage(message){
+  const m=String(message||'').match(/(?:^|\b)(PM|DP)(?:\b|$)/);
+  return m?m[1]:'';
+}
+async function evoSendListFile(transport,fileBytes,existingItem=null){
+  const preferredArchive=existingItem?!!existingItem.mem:false;
+  const send=archive=>evoPutRequest(transport,`hh01/xfr/var?memtarget=${archive?1:0}&policy=1`,fileBytes);
+  try{await send(preferredArchive);return preferredArchive?'Archive':'RAM';}
+  catch(err){
+    const code=evoErrorCodeFromMessage(err?.message);
+    if(!preferredArchive&&(code==='PM'||code==='DP')){await send(true);return 'Archive';}
+    throw err;
+  }
+}
+
+class EvoWebUsbTransport{
+  constructor(device){
+    this.device=device;this.interfaceNumber=null;this.controlInterfaceNumber=null;
+    this.inEndpoint=null;this.outEndpoint=null;this.rx=new Uint8Array(0);this.traceId=++EVO_USB_TRANSPORT_SEQ;this.cdcControlClaimed=false;
+  }
+  static async chooseDevice(){
+    if(!navigator.usb)throw new Error('WebUSB is not available in this browser. Use Chrome/Edge on a secure page, or use the Web Serial button.');
+    await usbRecoverPreviouslyOpenedDevice(EVO_USB_VENDOR_ID,EVO_USB_PRODUCT_ID,'TI-84 Evo USB',evoUsbWarn);
+    evoTrace('Requesting Evo WebUSB device',{secureContext:isSecureContext,userAgent:navigator.userAgent});
+    const device=await navigator.usb.requestDevice({filters:[{vendorId:EVO_USB_VENDOR_ID,productId:EVO_USB_PRODUCT_ID}]});
+    evoTrace('Evo WebUSB device selected',{productName:device.productName,manufacturerName:device.manufacturerName,serialNumber:device.serialNumber,vendorId:`0x${device.vendorId.toString(16)}`,productId:`0x${device.productId.toString(16)}`,opened:device.opened,configurations:(device.configurations||[]).map(c=>c.configurationValue)});
+    return device;
+  }
+  static async connect(device=null){
+    if(!device)device=await EvoWebUsbTransport.chooseDevice();
+    const transport=new EvoWebUsbTransport(device);
+    try{await transport.open();activeWebUsbTransports.add(transport);return transport;}
+    catch(err){evoUsbError(`T${transport.traceId} open failed`,err);try{await transport.close();}catch{}throw err;}
+  }
+  async open(){
+    await this.device.open();
+    if(!this.device.configuration)await this.device.selectConfiguration(1);
+    evoUsbDebug(`T${this.traceId} Opened device`,{productName:this.device.productName,serialNumber:this.device.serialNumber,configuration:this.device.configuration?.configurationValue,opened:this.device.opened});
+    evoTrace(`T${this.traceId} USB interface descriptors`,(this.device.configuration?.interfaces||[]).map(iface=>({interfaceNumber:iface.interfaceNumber,claimed:iface.claimed,alternates:(iface.alternates||[]).map(alt=>({alternateSetting:alt.alternateSetting,class:alt.interfaceClass,subclass:alt.interfaceSubclass,protocol:alt.interfaceProtocol,endpoints:(alt.endpoints||[]).map(ep=>({endpointNumber:ep.endpointNumber,direction:ep.direction,type:ep.type,packetSize:ep.packetSize}))}))})));
+    const candidates=[];
+    for(const iface of this.device.configuration.interfaces){
+      for(const alt of iface.alternates){
+        const inp=alt.endpoints.find(e=>e.direction==='in'&&e.type==='bulk');
+        const out=alt.endpoints.find(e=>e.direction==='out'&&e.type==='bulk');
+        if(inp&&out){
+          let score=10;if(alt.interfaceClass===0x0a)score=100;else if(alt.interfaceClass===0xff)score=60;
+          candidates.push({iface,alt,inp,out,score});
+        }
+      }
+    }
+    candidates.sort((a,b)=>b.score-a.score);
+    let lastError=null;
+    for(const c of candidates){
+      try{
+        await this.device.claimInterface(c.iface.interfaceNumber);
+        if(c.iface.alternate.alternateSetting!==c.alt.alternateSetting)await this.device.selectAlternateInterface(c.iface.interfaceNumber,c.alt.alternateSetting);
+        this.interfaceNumber=c.iface.interfaceNumber;this.inEndpoint=c.inp.endpointNumber;this.outEndpoint=c.out.endpointNumber;
+        evoUsbDebug(`T${this.traceId} Claimed CDC data interface`,{interfaceNumber:this.interfaceNumber,class:c.alt.interfaceClass,subclass:c.alt.interfaceSubclass,inEndpoint:this.inEndpoint,outEndpoint:this.outEndpoint});
+        for(const [direction,endpoint] of [['in',this.inEndpoint],['out',this.outEndpoint]]){
+          try{await this.device.clearHalt(direction,endpoint);evoTrace(`T${this.traceId} clearHalt`,{direction,endpoint,status:'ok'});}
+          catch(err){evoUsbWarn(`T${this.traceId} clearHalt ${direction} endpoint ${endpoint} failed`,err);}
+        }
+        await this.setupCdcControlInterface();
+        return;
+      }catch(err){
+        lastError=err;evoUsbWarn('Could not claim candidate Evo data interface',c.iface.interfaceNumber,err);
+        try{if(c.iface.claimed)await this.device.releaseInterface(c.iface.interfaceNumber);}catch(releaseErr){evoUsbWarn('Candidate interface cleanup failed',releaseErr);}
+        this.interfaceNumber=null;this.inEndpoint=null;this.outEndpoint=null;
+      }
+    }
+    await this.close();
+    const detail=lastError?.message?` (${lastError.message})`:'';
+    throw new Error(`The Evo was found, but WebUSB could not claim its bulk CDC data interface${detail}. Try the Web Serial button; many systems bind the Evo CDC interface to the OS serial driver.`);
+  }
+  async setupCdcControlInterface(){
+    const controls=[];
+    for(const iface of this.device.configuration?.interfaces||[]){
+      if(iface.interfaceNumber===this.interfaceNumber)continue;
+      for(const alt of iface.alternates||[]){
+        if(alt.interfaceClass===0x02)controls.push({iface,alt});
+      }
+    }
+    for(const c of controls){
+      try{
+        await this.device.claimInterface(c.iface.interfaceNumber);
+        if(c.iface.alternate.alternateSetting!==c.alt.alternateSetting)await this.device.selectAlternateInterface(c.iface.interfaceNumber,c.alt.alternateSetting);
+        this.controlInterfaceNumber=c.iface.interfaceNumber;
+        this.cdcControlClaimed=true;
+        // Match a normal 115200 8-N-1 CDC serial open. This is the USB-level
+        // state that an OS serial driver normally establishes automatically.
+        const lineCoding=Uint8Array.from([0x00,0xc2,0x01,0x00,0x00,0x00,0x08]);
+        try{
+          const lc=await this.device.controlTransferOut({requestType:'class',recipient:'interface',request:0x20,value:0,index:this.controlInterfaceNumber},lineCoding);
+          evoUsbDebug('CDC SET_LINE_CODING',{interfaceNumber:this.controlInterfaceNumber,status:lc.status});
+        }catch(err){evoUsbWarn('CDC line-coding request was not accepted; continuing with bulk data interface.',err);}
+        try{
+          const cs=await this.device.controlTransferOut({requestType:'class',recipient:'interface',request:0x22,value:0x03,index:this.controlInterfaceNumber});
+          evoUsbDebug('CDC control lines asserted',{interfaceNumber:this.controlInterfaceNumber,status:cs.status,DTR:true,RTS:true});
+        }catch(err){evoUsbWarn('CDC control-line assertion was not accepted; continuing with bulk data interface.',err);}
+        return;
+      }catch(err){
+        evoUsbWarn('Could not claim Evo CDC control interface',c.iface.interfaceNumber,err);
+        try{if(c.iface.claimed)await this.device.releaseInterface(c.iface.interfaceNumber);}catch{}
+      }
+    }
+    evoUsbWarn(`T${this.traceId} CDC control interface unavailable (claimed by OS or another app). Raw WebUSB can write bulk packets but cannot establish the CDC serial-port DTR/RTS state. This is a likely cause of Kermit handshake timeouts. Use Web Serial if this path fails.`);
+  }
+  async write(data,timeout=EVO_LINK_TIMEOUT){
+    evoTrace(`T${this.traceId} USB bulk OUT`,{endpoint:this.outEndpoint,bytes:data.length,hex:EVO_USB_TRACE_BYTES?evoHex(data):undefined});
+    const result=await usbTransferOutAbortable(this.device,this.outEndpoint,data,timeout,'Evo WebUSB write',(...a)=>evoUsbWarn(`T${this.traceId}`,...a));
+    evoTrace(`T${this.traceId} USB bulk OUT complete`,{endpoint:this.outEndpoint,status:result.status,bytesWritten:result.bytesWritten});
+    if(result.status!=='ok')throw new Error(`Evo WebUSB write failed: ${result.status}.`);
+  }
+  async readPacket(timeout=EVO_LINK_TIMEOUT){
+    const deadline=Date.now()+timeout;
+    while(true){
+      // Resynchronize on Kermit's SOH. Stale bytes can otherwise turn an otherwise
+      // valid packet into a misleading "Malformed Kermit packet" error.
+      const soh=this.rx.indexOf(EVO_SOH);
+      if(soh>0){evoUsbWarn(`T${this.traceId} Discarding ${soh} stale byte(s) before Kermit SOH`,evoHex(this.rx.slice(0,soh)));this.rx=this.rx.slice(soh);}
+      else if(soh<0&&this.rx.length){evoUsbWarn(`T${this.traceId} No Kermit SOH in buffered bytes; discarding stale input`,evoHex(this.rx));this.rx=new Uint8Array(0);}
+      if(this.rx.length&&this.rx[0]===EVO_SOH){
+        const idx=this.rx.indexOf(EVO_CR,1);
+        if(idx>=0){const pkt=this.rx.slice(0,idx+1);this.rx=this.rx.slice(idx+1);evoTrace(`T${this.traceId} Assembled Kermit frame`,{bytes:pkt.length,remainingBuffered:this.rx.length,hex:EVO_USB_TRACE_BYTES?evoHex(pkt):undefined});return pkt;}
+      }
+      const remaining=deadline-Date.now();if(remaining<=0)throw new Error('Evo WebUSB read timed out.');
+      evoTrace(`T${this.traceId} USB bulk IN wait`,{endpoint:this.inEndpoint,remainingMs:remaining,bufferedBytes:this.rx.length});
+      const result=await usbTransferInAbortable(this.device,this.inEndpoint,4096,remaining,'Evo WebUSB read',(...a)=>evoUsbWarn(`T${this.traceId}`,...a));
+      if(result.status!=='ok'||!result.data)throw new Error(`Evo WebUSB read failed: ${result.status}.`);
+      const chunk=new Uint8Array(result.data.buffer,result.data.byteOffset,result.data.byteLength);
+      evoTrace(`T${this.traceId} USB bulk IN`,{endpoint:this.inEndpoint,status:result.status,bytes:chunk.length,hex:EVO_USB_TRACE_BYTES?evoHex(chunk):undefined});
+      if(chunk.length)this.rx=appendBytes(this.rx,new Uint8Array(chunk));
+    }
+  }
+  async close(){
+    activeWebUsbTransports.delete(this);
+    this.rx=new Uint8Array(0);
+    if(this.device?.opened&&this.controlInterfaceNumber!==null){
+      try{
+        const result=await withTimeout(this.device.controlTransferOut({requestType:'class',recipient:'interface',request:0x22,value:0x00,index:this.controlInterfaceNumber}),USB_CLEANUP_TIMEOUT,'Evo CDC control-line close');
+        evoUsbDebug(`T${this.traceId} CDC control lines cleared`,{interfaceNumber:this.controlInterfaceNumber,status:result.status,DTR:false,RTS:false});
+        await usbDelay(25);
+      }catch(err){evoUsbWarn(`T${this.traceId} Could not clear Evo CDC control lines before release:`,err);}
+    }
+    await usbReleaseAndClose(this.device,'TI-84 Evo USB',evoUsbWarn,[this.interfaceNumber,this.controlInterfaceNumber]);
+    this.interfaceNumber=null;this.controlInterfaceNumber=null;this.inEndpoint=null;this.outEndpoint=null;
+  }
+}
+// No automatic Evo USBDevice.reset(): a port reset does not release the
+// OS-owned CDC control interface and made the handshake unreliable on macOS.
+// Cleanup still has a reset recovery path if a genuine release/close fails.
+function evoWebUsbRetryableError(err){
+  const text=String(err?.message||err||'');
+  return /timed out|Malformed Kermit|Kermit packet checksum|extended Kermit|Unable to claim interface|NetworkError|transfer/i.test(text);
+}
+async function evoWebUsbTransaction(device,label,operation,{retries=1}={}){
+  const txn=++EVO_USB_TRANSACTION_SEQ;
+  for(let attempt=0;attempt<=retries;attempt++){
+    let transport=null;const started=performance.now();
+    try{
+      evoTrace(`USB transaction ${txn} begin`,{label,attempt:attempt+1,maxAttempts:retries+1,deviceOpened:device.opened,resetPolicy:'NO automatic USBDevice.reset'});
+      // Do NOT reset the Evo before ordinary GET/PUT. reset() cancels USB
+      // operations but cannot claim an OS-owned CDC control interface, and
+      // disrupts the calculator's serial link setup on affected Macs.
+      transport=await EvoWebUsbTransport.connect(device);
+      evoTrace(`USB transaction ${txn} CDC state`,{controlInterfaceClaimed:transport.cdcControlClaimed,controlInterfaceNumber:transport.controlInterfaceNumber,dataInterfaceNumber:transport.interfaceNumber});
+      const result=await operation(transport);
+      evoTrace(`USB transaction ${txn} success`,{label,attempt:attempt+1,durationMs:Math.round(performance.now()-started)});
+      return result;
+    }catch(err){
+      const missingControl=transport!==null&&!transport.cdcControlClaimed;
+      evoUsbError(`USB transaction ${txn} failed`,{label,attempt:attempt+1,message:err?.message,name:err?.name,missingCdcControl:missingControl,stack:err?.stack});
+      if(missingControl){
+        evoUsbWarn(`USB transaction ${txn}: CDC control interface 0 was not claimable; a device reset cannot fix an OS-owned interface. Not repeating a handshake that is already failing.`,{label});
+        throw new Error(`${err.message} Evo CDC control interface is unavailable to raw WebUSB on this computer. Check the USB/CDC initialization logs, reconnect the calculator if needed, and retry.`);
+      }
+      if(attempt>=retries||!evoWebUsbRetryableError(err))throw err;
+      evoUsbWarn(`USB transaction ${txn} retrying after release/close WITHOUT a device reset`,{label,attempt:attempt+2});
+    }finally{
+      if(transport){try{await transport.close();}catch(closeErr){evoUsbError(`USB transaction ${txn} close failed`,closeErr);}}
+      await usbDelay(220);
+      evoTrace(`USB transaction ${txn} closed`,{label,attempt:attempt+1,deviceOpened:device.opened,claimedInterfaces:usbClaimedInterfaces(device)});
+    }
+  }
+}
+async function evoWebUsbGet(device,url,label=url){return evoWebUsbTransaction(device,`GET ${label}`,t=>evoGetRequest(t,url),{retries:1});}
+async function evoWebUsbPut(device,url,payload,label=url){return evoWebUsbTransaction(device,`PUT ${label}`,t=>evoPutRequest(t,url,payload),{retries:1});}
+// TI Connect Evo opens the calculator's CDC serial interface at 115200 8N1
+// with a 4096-byte buffer. Physical Evo testing confirms that one open/close
+// cycle makes subsequent *raw WebUSB* Kermit transfers reliable on macOS.
+// Prime ONCE per page session before WebUSB import. Serial is used
+// only for CDC initialization, never for fetching list data.
+let evoCdcPrimedThisPage = false;
+async function initializeEvoCdcViaSerial({port:knownPort=null,allowChooser=true}={}){
+  const started=performance.now();
+  let port=knownPort,reader=null,writer=null,opened=false;
+  evoUsbDebug('Evo CDC automatic initialization begin',{
+    mode:knownPort?'previously authorized port':'Web Serial device chooser',
+    settings:{baudRate:115200,dataBits:8,stopBits:1,parity:'none',bufferSize:4096},
+    sendsCalculatorCommands:false,webSerialAvailable:!!navigator.serial
+  });
+  try{
+    if(!navigator.serial)throw new Error('Web Serial is unavailable; the Evo WebUSB import requires Chrome or Edge with Web Serial enabled.');
+    if(!port){
+      if(!allowChooser||!navigator.serial.requestPort)throw new Error('Web Serial permission is required to initialize the Evo CDC interface.');
+      evoUsbDebug('Evo CDC requesting initial Web Serial permission');
+      port=await navigator.serial.requestPort({filters:[{usbVendorId:EVO_USB_VENDOR_ID,usbProductId:EVO_USB_PRODUCT_ID}]});
+    }
+    const info=port.getInfo?.()||{};
+    evoUsbDebug('Evo CDC port selected',info);
+    if(info.usbVendorId!==EVO_USB_VENDOR_ID||info.usbProductId!==EVO_USB_PRODUCT_ID)throw new Error('The selected serial port is not a TI-84 Evo.');
+    setStatus('Initializing the Evo CDC serial connection before WebUSB import…');
+    await port.open({baudRate:115200,dataBits:8,stopBits:1,parity:'none',bufferSize:4096});
+    opened=true;
+    evoUsbDebug('Evo CDC port opened',{readable:!!port.readable,writable:!!port.writable});
+    if(!port.readable||!port.writable)throw new Error('Evo serial port opened without readable and writable streams.');
+    reader=port.readable.getReader();writer=port.writable.getWriter();
+    evoTrace('Evo CDC reader and writer acquired',{readableLocked:port.readable.locked,writableLocked:port.writable.locked});
+    // Do not send data or Kermit packets. Acquiring and releasing the serial
+    // handles is the only operation necessary to initialize this CDC device.
+    reader.releaseLock();reader=null;
+    writer.releaseLock();writer=null;
+    evoTrace('Evo CDC serial stream locks released');
+    await port.close();opened=false;
+    evoCdcPrimedThisPage=true;
+    evoUsbDebug('Evo CDC automatic initialization complete',{durationMs:Math.round(performance.now()-started),portClosed:true});
+    return true;
+  }catch(err){
+    evoUsbError('Evo CDC automatic initialization failed',{message:err?.message,name:err?.name,opened});
+    throw err;
+  }finally{
+    if(reader)try{reader.releaseLock();}catch(err){evoUsbWarn('Evo CDC reader lock release failed',err);}
+    if(writer)try{writer.releaseLock();}catch(err){evoUsbWarn('Evo CDC writer lock release failed',err);}
+    if(opened&&port)try{await port.close();evoTrace('Evo CDC emergency serial port close complete');}
+    catch(err){evoUsbError('Evo CDC emergency serial port close failed',err);}
+  }
+}
+
+async function evoAuthorizedSerialPort(){
+  if(!navigator.serial?.getPorts)return null;
+  const ports=await navigator.serial.getPorts();
+  evoTrace('Checking Evo serial permissions',{authorizedPorts:ports.map(p=>p.getInfo?.()||{})});
+  return ports.find(p=>{
+    const info=p.getInfo?.()||{};
+    return info.usbVendorId===EVO_USB_VENDOR_ID&&info.usbProductId===EVO_USB_PRODUCT_ID;
+  })||null;
+}
+async function evoAuthorizedWebUsbDevice(){
+  if(!navigator.usb?.getDevices)return null;
+  const devices=(await navigator.usb.getDevices()).filter(d=>d.vendorId===EVO_USB_VENDOR_ID&&d.productId===EVO_USB_PRODUCT_ID);
+  evoTrace('Checking Evo WebUSB permissions',{authorizedDevices:devices.map(d=>({productName:d.productName,serialNumber:d.serialNumber,opened:d.opened}))});
+  // If more than one Evo is authorized, let the browser's chooser decide.
+  return devices.length===1?devices[0]:null;
+}
+
+// Called ONLY for raw WebUSB import, inside the button's click handler.
+// Reuse existing browser permissions whenever possible. On a fresh browser
+// profile two chooser prompts may not be permitted from a single click;
+// preserve the CDC initialization and request a second click if necessary.
+async function prepareEvoWebUsbImport(){
+  if(!navigator.usb)throw new Error('WebUSB is unavailable. Use Chrome or Edge on localhost or HTTPS.');
+  if(evoCdcPrimedThisPage){
+    evoTrace('Skipping Evo CDC init; already initialized this page session');
+    const authorized=await evoAuthorizedWebUsbDevice();
+    if(authorized){
+      await usbRecoverPreviouslyOpenedDevice(EVO_USB_VENDOR_ID,EVO_USB_PRODUCT_ID,'TI-84 Evo USB',evoUsbWarn);
+      evoTrace('Reusing authorized Evo WebUSB device');
+      return authorized;
+    }
+    return EvoWebUsbTransport.chooseDevice();
+  }
+  const [usbDevice,serialPort]=await Promise.all([evoAuthorizedWebUsbDevice(),evoAuthorizedSerialPort()]);
+  if(usbDevice){
+    // USB is already authorized: initialize serial first, then reuse this
+    // USBDevice without another browser prompt.
+    evoTrace('Evo startup: WebUSB already authorized; priming CDC first',{serialAlreadyAuthorized:!!serialPort});
+    await initializeEvoCdcViaSerial({port:serialPort});
+    await usbRecoverPreviouslyOpenedDevice(EVO_USB_VENDOR_ID,EVO_USB_PRODUCT_ID,'TI-84 Evo USB',evoUsbWarn);
+    return usbDevice;
+  }
+  if(serialPort){
+    // USB needs a chooser: obtain WebUSB permission under the original click
+    // before awaiting the (already-authorized) serial open/close.
+    evoTrace('Evo startup: serial authorized; requesting WebUSB permission before CDC open');
+    const device=await EvoWebUsbTransport.chooseDevice();
+    await initializeEvoCdcViaSerial({port:serialPort});
+    return device;
+  }
+  evoTrace('Evo startup: no serial or WebUSB permissions; requesting CDC permission first');
+  await initializeEvoCdcViaSerial();
+  // A second device chooser may require a second user gesture. The user can
+  // click Import again; the session stays initialized and next call starts
+  // directly with the WebUSB chooser.
+  try{return await EvoWebUsbTransport.chooseDevice();}
+  catch(err){
+    if(err?.name==='SecurityError'||err?.name==='NotAllowedError'){
+      const retry=new Error('Evo CDC initialization succeeded. Chrome needs another click to authorize WebUSB. Click “Get Evo Device Lists — WebUSB” again.');
+      retry.name='PermissionRetryRequired';throw retry;
+    }
+    throw err;
+  }
+}
+
+function parseCborDocument(bytes){
+  const state={o:0};const root=cborParse(bytes,state);
+  if(state.o!==bytes.length)throw new Error('Unexpected trailing data in Evo CBOR response.');
+  return root;
+}
+function evoDirectoryListName(item){
+  const tok=item?.tokName;
+  if(tok instanceof Uint8Array)return decodeEvoName(tok);
+  const disp=item?.dispName;
+  if(typeof disp==='string'&&disp.trim())return disp.trim();
+  return 'List';
+}
+function evoUrlEncodeTokenName(nameBytes){
+  let out='';
+  for(let i=0;i+1<nameBytes.length;i+=2){
+    const word=nameBytes[i]|(nameBytes[i+1]<<8);if(word===0)break;
+    const utf8=te.encode(String.fromCodePoint(word));
+    for(const b of utf8)out+=`%${b.toString(16).toUpperCase().padStart(2,'0')}`;
+  }
+  return out;
+}
+function evoVariableResource(item){
+  if(!(item?.tokName instanceof Uint8Array))throw new Error('Evo directory entry has no tokenized variable name.');
+  return `var?name=${evoUrlEncodeTokenName(item.tokName)}&type=${Number(item.type)||0}`;
+}
+function addEvoFileChecksum(body){
+  const checksum=evoChecksum(body),out=new Uint8Array(body.length+2);out.set(body,0);out[body.length]=(checksum>>>8)&255;out[body.length+1]=checksum&255;return out;
+}
+function nextImportSlot(tiName){
+  const m=String(tiName||'').match(/^L((?:[1-9]|1[0-2]))$/i);
+  if(m){const wanted=Number(m[1])-1;if(!columns[wanted].loaded&&columns[wanted].values.length===0)return wanted;}
+  return columns.findIndex(c=>!c.loaded&&c.values.length===0);
+}
+function evoListSortKey(item){
+  const name=evoDirectoryListName(item),m=name.match(/^L([1-6])$/i);
+  return m?Number(m[1]):100;
+}
+function evoStandardListNumber(item){
+  const m=evoDirectoryListName(item).match(/^L([1-6])$/i);
+  return m?Number(m[1]):null;
+}
+function evoDirectoryListIsEmpty(item){
+  // An unpopulated Evo standard list is reported as 4 bytes (L5/L6 on the
+  // tested firmware), while populated lists have larger sizes. Some firmware
+  // versions may report size 0. An explicit element count takes precedence.
+  for(const key of ['len','length','count','elements']){
+    if(item?.[key]!==undefined&&item?.[key]!==null){
+      const n=Number(item[key]);
+      if(Number.isFinite(n))return n===0;
+    }
+  }
+  const size=Number(item?.size);
+  return Number.isFinite(size)&&(size===0||size===4);
+}
+function evoDirectoryStandardListMap(directory){
+  const map=new Map();
+  const entries=Array.isArray(directory?.data)?directory.data:[];
+  for(const item of entries){
+    if(Number(item?.type)!==1)continue;
+    const n=evoStandardListNumber(item);
+    if(n!==null)map.set(n,item);
+  }
+  return map;
+}
+async function readEvoDirectory(transport){
+  const raw=await evoGetRequest(transport,'hh01/get/hh01/inf/res?name=directory&gotohome=1');
+  const parsed=parseCborDocument(raw);
+  evoTrace('Evo directory decoded',{entries:Array.isArray(parsed?.data)?parsed.data.length:0,lists:(Array.isArray(parsed?.data)?parsed.data:[]).filter(x=>Number(x?.type)===1).map(x=>({name:evoDirectoryListName(x),size:x?.size,len:x?.len,mem:x?.mem,type:x?.type}))});
+  return parsed;
+}
+async function readEvoDirectoryWebUsb(device){
+  const raw=await evoWebUsbGet(device,'hh01/get/hh01/inf/res?name=directory&gotohome=1','directory');
+  const parsed=parseCborDocument(raw);
+  evoTrace('Evo directory decoded',{entries:Array.isArray(parsed?.data)?parsed.data.length:0,lists:(Array.isArray(parsed?.data)?parsed.data:[]).filter(x=>Number(x?.type)===1).map(x=>({name:evoDirectoryListName(x),size:x?.size,len:x?.len,mem:x?.mem,type:x?.type}))});
+  return parsed;
+}
+async function sendColumnToEvo(index){
+  if(index<0||index>=6)return;
+  const targetName=`L${index+1}`;
+  let values;
+  try{values=collectValues(columns[index]);}
+  catch(err){setStatus(err.message,'bad');return;}
+  if(!values.length){setStatus(`List ${index+1} has no values to send to ${targetName}.`,'warn');return;}
+  let device=null;
+  try{
+    setStatus(`Select your TI-84 Evo to send List ${index+1} as ${targetName}…`);
+    device=await EvoWebUsbTransport.chooseDevice();
+    setStatus(`Connected to TI-84 Evo. Checking ${targetName} before sending…`);
+    const directory=await readEvoDirectoryWebUsb(device),map=evoDirectoryStandardListMap(directory),existing=map.get(index+1)||null;
+    if(existing&&!evoDirectoryListIsEmpty(existing)){
+      if(!(await confirmClearLists(`${targetName} already contains data on the Evo. Overwrite ${targetName}?`))){setStatus(`Send to ${targetName} canceled.`,'warn');return;}
+    }
+    const file=make8xl2(values,targetName),preferredArchive=existing?!!existing.mem:false;
+    setStatus(`Sending ${targetName} to TI-84 Evo…`);
+    let location=preferredArchive?'Archive':'RAM';
+    try{await evoWebUsbPut(device,`hh01/xfr/var?memtarget=${preferredArchive?1:0}&policy=1`,file,targetName);}
+    catch(err){const code=evoErrorCodeFromMessage(err?.message);if(!preferredArchive&&(code==='PM'||code==='DP')){await evoWebUsbPut(device,'hh01/xfr/var?memtarget=1&policy=1',file,`${targetName} Archive retry`);location='Archive';}else throw err;}
+    setStatus(`Sent List ${index+1} to the Evo as ${targetName} (${values.length} value${values.length===1?'':'s'}, ${location}).`,'good');
+  }catch(err){
+    evoUsbError('Single-list Evo send failed',err);
+    if(err?.name==='PermissionRetryRequired')setStatus(err.message,'warn');
+    else if(err?.name==='NotFoundError')setStatus('Evo connection canceled.','warn');
+    else if(err?.name==='SecurityError')setStatus(`Browser security blocked calculator access: ${err.message} Use HTTPS or localhost in a supported desktop browser.`,'bad');
+    else setStatus(`Evo send failed: ${err.message}`,'bad');
+  }finally{
+    if(device?.opened)try{await usbReleaseAndClose(device,'TI-84 Evo USB final',evoUsbWarn);}catch{}
+  }
+}
+async function sendL1ToL6ToEvo(){
+  const outgoing=[];
+  try{for(let i=0;i<6;i++){if(!columns[i].values.length)continue;outgoing.push({index:i,name:`L${i+1}`,values:collectValues(columns[i])});}}
+  catch(err){setStatus(err.message,'bad');return;}
+  if(!outgoing.length){setStatus('Lists 1–6 contain no data to send to the Evo.','warn');return;}
+  let device=null;
+  try{
+    setStatus('Select your TI-84 Evo in the WebUSB device chooser…');
+    device=await EvoWebUsbTransport.chooseDevice();
+    setStatus('Connected to TI-84 Evo. Checking L1–L6 for existing data…');
+    const directory=await readEvoDirectoryWebUsb(device),map=evoDirectoryStandardListMap(directory);
+    const overwrites=outgoing.filter(x=>{const item=map.get(x.index+1);return item&&!evoDirectoryListIsEmpty(item);});
+    if(overwrites.length){const names=overwrites.map(x=>x.name).join(', ');if(!(await confirmClearLists(`The Evo already contains data in ${names}. Overwrite ${names}?`))){setStatus('Bulk Evo send canceled.','warn');return;}}
+    let sent=0,failed=0;const failures=[];
+    for(const item of outgoing){
+      try{
+        setStatus(`Sending ${item.name} to TI-84 Evo…`);
+        const file=make8xl2(item.values,item.name),existing=map.get(item.index+1)||null,preferredArchive=existing?!!existing.mem:false;
+        try{await evoWebUsbPut(device,`hh01/xfr/var?memtarget=${preferredArchive?1:0}&policy=1`,file,item.name);}
+        catch(err){const code=evoErrorCodeFromMessage(err?.message);if(!preferredArchive&&(code==='PM'||code==='DP'))await evoWebUsbPut(device,'hh01/xfr/var?memtarget=1&policy=1',file,`${item.name} Archive retry`);else throw err;}
+        sent++;
+      }catch(err){failed++;failures.push(`${item.name}: ${err.message}`);evoUsbError(`Bulk send ${item.name} failed`,err);}
+    }
+    let msg=`Sent ${sent} populated editor list${sent===1?'':'s'} to Evo as L1–L6.`;if(failed)msg+=` ${failed} failed: ${failures.join(' ')}`;setStatus(msg,failed?'warn':'good');
+  }catch(err){
+    evoUsbError('Bulk Evo send failed',err);
+    if(err?.name==='NotFoundError')setStatus('Evo connection canceled.','warn');
+    else if(err?.name==='SecurityError')setStatus(`Browser security blocked calculator access: ${err.message} Use HTTPS or localhost in a supported desktop browser.`,'bad');
+    else setStatus(`Evo send failed: ${err.message}`,'bad');
+  }finally{
+    if(device?.opened)try{await usbReleaseAndClose(device,'TI-84 Evo USB final',evoUsbWarn);}catch{}
+  }
+}
+async function importListsFromEvo(){
+  let device=null;
+  const runId=Date.now().toString(36);
+  try{
+    evoTrace(`Import run ${runId} begin`,{
+      mode:'webusb',userAgent:navigator.userAgent,
+      secureContext:isSecureContext,evoCdcPrimedThisPage
+    });
+    setStatus('Preparing Evo CDC and WebUSB connection…');
+    device=await prepareEvoWebUsbImport();
+    setStatus('Connected to TI-84 Evo via WebUSB. Reading list directory…');
+    // Do not silently switch to Web Serial. CDC serial is only used to
+    // initialize the calculator before the real raw-WebUSB import begins.
+    const directory=await readEvoDirectoryWebUsb(device);
+    const allListEntries=Array.isArray(directory?.data)?directory.data.filter(item=>Number(item?.type)===1):[];
+    const nonStandardSkipped=allListEntries.filter(item=>evoStandardListNumber(item)===null).length;
+    const standardEntries=allListEntries.filter(item=>evoStandardListNumber(item)!==null);
+    const emptySkipped=standardEntries.filter(evoDirectoryListIsEmpty).length;
+    const listEntries=standardEntries.filter(item=>!evoDirectoryListIsEmpty(item));
+    listEntries.sort((a,b)=>evoListSortKey(a)-evoListSortKey(b));
+    evoTrace(`Import run ${runId} directory filtering`,{
+      allLists:allListEntries.map(x=>({name:evoDirectoryListName(x),size:x?.size,len:x?.len,mem:x?.mem})),
+      selected:listEntries.map(evoDirectoryListName),emptySkipped,nonStandardSkipped,
+      emptyRule:'standard list length 0, or directory size 0/4 bytes'
+    });
+    if(!listEntries.length){
+      let msg='Connected to the Evo, but no populated L1–L6 lists were found.';
+      if(emptySkipped)msg+=` Skipped ${emptySkipped} empty standard list${emptySkipped===1?'':'s'}.`;
+      if(nonStandardSkipped)msg+=` Ignored ${nonStandardSkipped} non-L1–L6 list${nonStandardSkipped===1?'':'s'}.`;
+      setStatus(msg,'warn');return;
+    }
+    let imported=0,failed=0,skipped=0;
+    const failures=[];
+    for(const item of listEntries){
+      const name=evoDirectoryListName(item),slot=nextImportSlot(name),resource=`hh01/get/hh01/xfr/${evoVariableResource(item)}`;
+      if(slot<0){skipped++;continue;}
+      try{
+        setStatus(`Reading ${name} from TI-84 Evo via WebUSB…`);
+        evoTrace(`Import run ${runId} ${name} begin`,{resource,directorySize:item?.size,directoryLen:item?.len,mem:item?.mem});
+        const body=await evoWebUsbGet(device,resource,name);
+        evoTrace(`Import run ${runId} ${name} body received`,{bytes:body.length,checksum:`0x${evoChecksum(body).toString(16).padStart(4,'0')}`,hex:EVO_USB_TRACE_BYTES?evoHex(body):undefined});
+        const parsed=parse8xl2(addEvoFileChecksum(body));
+        evoTrace(`Import run ${runId} ${name} parsed`,{tiName:parsed.tiName,values:parsed.values.length,checksumOK:parsed.checksumOK,firstValues:parsed.values.slice(0,8)});
+        Object.assign(columns[slot],{name,tiName:parsed.tiName||name||`L${slot+1}`,values:parsed.values,loaded:true,sourceFormat:'Evo USB',sourceFile:`TI-84 Evo:${name}`});
+        ensureVisibleColumns(slot+1);imported++;
+      }catch(err){
+        failed++;failures.push(`${name}: ${err.message}`);
+        evoUsbError(`Import run ${runId} ${name} failed`,{message:err?.message,name:err?.name,stack:err?.stack});
+      }
+    }
+    renderAll();
+    let msg=`Imported ${imported} Evo list${imported===1?'':'s'} via WebUSB.`;
+    if(emptySkipped)msg+=` Skipped ${emptySkipped} empty L1–L6 list${emptySkipped===1?'':'s'}.`;
+    if(nonStandardSkipped)msg+=` Ignored ${nonStandardSkipped} non-L1–L6 list${nonStandardSkipped===1?'':'s'}.`;
+    if(skipped)msg+=` ${skipped} populated standard list${skipped===1?' was':'s were'} skipped because all ${MAX_COLUMNS} editor slots were occupied.`;
+    if(failed)msg+=` ${failed} failed: ${failures.join(' ')}`;
+    setStatus(msg,failed?'warn':'good');
+    evoTrace(`Import run ${runId} complete`,{mode:'webusb',imported,failed,skipped,emptySkipped,nonStandardSkipped});
+  }catch(err){
+    evoUsbError(`Import run ${runId} exception`,{message:err?.message,name:err?.name,stack:err?.stack});
+    if(err?.name==='PermissionRetryRequired')setStatus(err.message,'warn');
+    else if(err?.name==='NotFoundError')setStatus('Evo connection canceled.','warn');
+    else if(err?.name==='SecurityError')setStatus(`Browser security blocked calculator access: ${err.message} Use HTTPS or localhost in a supported desktop browser.`,'bad');
+    else setStatus(`Evo WebUSB import failed: ${err.message}`,'bad');
+  }finally{
+    if(device)evoTrace(`Import run ${runId} intentionally skipped final hardware reset`,{reason:'Avoid upsetting OS-owned CDC serial interface'});
+    if(device?.opened)try{await usbReleaseAndClose(device,'TI-84 Evo USB final',evoUsbWarn);}catch(err){evoUsbError(`Import run ${runId} final WebUSB cleanup failed`,err);}
+    evoTrace(`Import run ${runId} final cleanup`,{deviceOpened:device?.opened??false});
+  }
+}
+
+  return {nextImportSlot,sendColumnToEvo,sendL1ToL6ToEvo,importListsFromEvo};
+}
+
+function windowsEvoTransfers(){
 async function evoSendPacket(transport,seq,type,data=new Uint8Array(0),session=null,timeout=EVO_LINK_TIMEOUT){
   const pkt=evoMakePacket(seq,type,data,session);
   for(let attempt=0;attempt<3;attempt++){
@@ -1827,6 +2436,9 @@ async function importListsFromEvo(){
   }
 }
 
+  return {nextImportSlot,sendColumnToEvo,sendL1ToL6ToEvo,importListsFromEvo};
+}
+
 // ---------- file/UI workflow ----------
 async function loadFileIntoColumn(file,index){
   try{
@@ -1942,6 +2554,7 @@ function exportAll(format){
 // Do not allow overlapping calculator operations (including CE operations).
 let calculatorTransferBusy=false;
 async function runCalculatorTransfer(operation){
+  if(isMac)return operation();
   if(calculatorTransferBusy){setStatus('A calculator transfer is already in progress.','warn');return;}
   calculatorTransferBusy=true;
   try{await operation();}finally{calculatorTransferBusy=false;}
@@ -1961,7 +2574,7 @@ bulkDrop.addEventListener('drop',async e=>{
   if(e.dataTransfer&&e.dataTransfer.files)await loadFiles(e.dataTransfer.files);
 });
 $('#importPlusCeWebUsb').addEventListener('click',()=>runCalculatorTransfer(()=>importListsFromPlusCe()));
-$('#importEvoWebSerial').addEventListener('click',()=>runCalculatorTransfer(()=>importListsFromEvo()));
+$('#importEvoDevice').addEventListener('click',()=>runCalculatorTransfer(()=>importListsFromEvo()));
 $('#exportAll8xl').addEventListener('click',()=>exportAll('8xl'));
 $('#exportAll8xl2').addEventListener('click',()=>exportAll('8xl2'));
 $('#sendAllEvo').addEventListener('click',()=>runCalculatorTransfer(()=>sendL1ToL6ToEvo()));
