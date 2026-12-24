@@ -46,7 +46,8 @@ Step-by-step instrucitons: https://realityexpander.github.io/TI-84-Evo-Plus-CE-L
 - Preserves a valid TI list variable name when possible for the calculator's internal list name.
 - Performs checksum validation when importing supported files.
 - Runs entirely as a single HTML file with no installation required.
-- Link to conversation with ChatGPT 5.6 Sol on High: https://chatgpt.com/share/6ab477f0-b560-83ea-9e50-590ea0bf7d30
+- Public Link to conversation with ChatGPT 5.6 Sol on High: https://chatgpt.com/share/6b2d996e-b6e8-83ea-ac99-53c531aa77c9
+- Dev link: https://chatgpt.com/g/g-p-6ab4788d96b88191aaac791bb17c1472-ti-84-evo-plus-ce-list-converter/c/6ab44fe9-32f0-83ea-b190-9670ee1815f1?src=history_search
 
 ## Supported Calculators and Formats
 
