@@ -18,7 +18,7 @@ Link to live app: https://realityexpander.github.io/TI-84-Evo-Plus-CE-List-Conve
 Step-by-step instrucitons: https://realityexpander.github.io/TI-84-Evo-Plus-CE-List-Converter/Convert-TI-84-Plus-CE-To-Evo-Instructions/
 
 ## Features
-
+- Direct USB connection to TI-84 Evo and TI-84 Plus CE
 - Import TI-84 Plus CE real-number lists in `.8xl` format.
 - Import TI-84 Evo real-number lists in `.8xl2` format.
 - Load up to six lists into **List 1** through **List 6**.
