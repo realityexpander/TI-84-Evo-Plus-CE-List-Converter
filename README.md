@@ -1,8 +1,10 @@
 # TI-84 Evo ◀ ▶ Plus CE List Translator / Converter / Editor
 
-A single-page, browser-based editor and converter for TI calculator real-number list files. Tested on Mac OS and Windows 11.
+A single-page, browser-based editor and converter for TI calculator real-number list files.
 
 Supports direct connetion and transfer of lists from and to the Evo and TI-84 Plus CE without the need to use TI apps or websites, ie: no need to use TI-Connect CE or TI-84 Evo web site to transfer lists.
+
+Tested on Mac OS and Windows 11.
 
 <img width="758" alt="image" src="https://github.com/user-attachments/assets/0cbefbda-82e6-49be-af40-c172b2b01993" />
 
